@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1.endpoints import api_router
+from app.api.v1.endpoints import api_router, blog
 from app.core.config import settings
 from app.db.session import engine
 from app.models import Base
@@ -32,6 +32,7 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
+app.include_router(blog.router, prefix=settings.API_V1_STR)
 
 
 @app.get("/health")
