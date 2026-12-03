@@ -78,3 +78,18 @@ Con el servidor en ejecución:
 
 - Swagger UI / OpenAPI: <http://127.0.0.1:8000/docs>
 - ReDoc: <http://127.0.0.1:8000/redoc>
+
+## Dashboard frontend
+
+El panel React se encuentra en `frontend/`. Requiere Node.js y npm:
+
+```bash
+cd frontend
+npm install
+cp .env.example .env
+npm run dev
+```
+
+El frontend usa `http://127.0.0.1:8000` por defecto. Puedes cambiar el backend
+con `VITE_API_URL` en `frontend/.env`. Vite sirve el dashboard en
+`http://localhost:5173`.
