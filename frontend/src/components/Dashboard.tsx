@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleHelp,
+  Eye,
   FileText,
   Image,
   LoaderCircle,
@@ -12,6 +13,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Trash2,
@@ -59,6 +61,7 @@ type PostForm = {
 };
 
 type SectionForm = {
+  key_name: string;
   title: string;
   subtitle: string;
   content: string;
@@ -200,7 +203,15 @@ function formatDate(value: string) {
   }).format(new Date(value));
 }
 
-function StatusBadge({ active }: { active: boolean }) {
+function StatusBadge({
+  active,
+  activeLabel = "Publicado",
+  inactiveLabel = "Borrador",
+}: {
+  active: boolean;
+  activeLabel?: string;
+  inactiveLabel?: string;
+}) {
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
@@ -214,7 +225,7 @@ function StatusBadge({ active }: { active: boolean }) {
           active ? "bg-emerald-400" : "bg-amber-400"
         }`}
       />
-      {active ? "Publicado" : "Borrador"}
+      {active ? activeLabel : inactiveLabel}
     </span>
   );
 }
@@ -333,14 +344,34 @@ export default function Dashboard() {
   const [apiStatus, setApiStatus] = useState<"checking" | "connected" | "offline">(
     "checking",
   );
+  const [loading, setLoading] = useState(true);
+  const [retryToken, setRetryToken] = useState(0);
   const [search, setSearch] = useState("");
+  const [postStatusFilter, setPostStatusFilter] = useState<
+    "all" | "published" | "draft"
+  >("all");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sectionToggleId, setSectionToggleId] = useState<number | null>(null);
   const [postModal, setPostModal] = useState<Post | null | undefined>(undefined);
   const [postForm, setPostForm] = useState<PostForm>(emptyPostForm);
+  const [postPreview, setPostPreview] = useState<Post | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<Post | null>(null);
   const [sectionModal, setSectionModal] = useState<Section | null>(null);
+  const [createSectionOpen, setCreateSectionOpen] = useState(false);
+  const [livePreviewOpen, setLivePreviewOpen] = useState(false);
   const [sectionForm, setSectionForm] = useState<SectionForm>({
+    key_name: "",
+    title: "",
+    subtitle: "",
+    content: "",
+    image_url: "",
+    order: 0,
+    is_active: true,
+  });
+  const [newSectionForm, setNewSectionForm] = useState<SectionForm>({
+    key_name: "",
     title: "",
     subtitle: "",
     content: "",
@@ -350,6 +381,7 @@ export default function Dashboard() {
   });
 
   const loadData = useCallback(async (signal: AbortSignal) => {
+    setLoading(true);
     const [healthResult, postsResult, sectionsResult] = await Promise.allSettled([
       fetch(`${API_URL}/health`, { signal }),
       request<Post[]>("/api/v1/posts/?only_published=false", { signal }),
@@ -375,23 +407,34 @@ export default function Dashboard() {
         sectionsResult.status === "fulfilled"
       ),
     );
+    setLoading(false);
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     void loadData(controller.signal);
     return () => controller.abort();
-  }, [loadData]);
+  }, [loadData, retryToken]);
 
   const filteredPosts = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
-    if (!query) return posts;
-    return posts.filter(
-      (post) =>
+    return posts.filter((post) => {
+      const matchesSearch =
+        !query ||
         post.title.toLocaleLowerCase().includes(query) ||
-        post.author.toLocaleLowerCase().includes(query),
-    );
-  }, [posts, search]);
+        post.author.toLocaleLowerCase().includes(query);
+      const matchesStatus =
+        postStatusFilter === "all" ||
+        (postStatusFilter === "published" && post.is_published) ||
+        (postStatusFilter === "draft" && !post.is_published);
+      return matchesSearch && matchesStatus;
+    });
+  }, [posts, postStatusFilter, search]);
+
+  const sortedSections = useMemo(
+    () => sections.slice().sort((first, second) => first.order - second.order),
+    [sections],
+  );
 
   const openNewPost = () => {
     setError("");
@@ -456,26 +499,31 @@ export default function Dashboard() {
   };
 
   const removePost = async (post: Post) => {
-    if (isDemo || !window.confirm(`¿Eliminar “${post.title}”?`)) return;
+    if (isDemo) return;
     setError("");
+    setBusy(true);
     try {
       await request<{ message: string }>(`/api/v1/posts/${post.id}`, {
         method: "DELETE",
       });
       setPosts((current) => current.filter((item) => item.id !== post.id));
       setNotice("Publicación eliminada.");
+      setDeleteConfirm(null);
     } catch (requestError) {
       setError(
         requestError instanceof Error
           ? requestError.message
           : "No se pudo eliminar la publicación.",
       );
+    } finally {
+      setBusy(false);
     }
   };
 
   const openEditSection = (section: Section) => {
     setError("");
     setSectionForm({
+      key_name: section.key_name,
       title: section.title,
       subtitle: section.subtitle ?? "",
       content: section.content ?? "",
@@ -486,7 +534,25 @@ export default function Dashboard() {
     setSectionModal(section);
   };
 
+  const openNewSection = () => {
+    setError("");
+    setNewSectionForm({
+      key_name: "",
+      title: "",
+      subtitle: "",
+      content: "",
+      image_url: "",
+      order: sections.length,
+      is_active: true,
+    });
+    setCreateSectionOpen(true);
+  };
+
   const closeSectionModal = useCallback(() => setSectionModal(null), []);
+  const closeCreateSectionModal = useCallback(
+    () => setCreateSectionOpen(false),
+    [],
+  );
 
   const saveSection = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -499,10 +565,12 @@ export default function Dashboard() {
         {
           method: "PUT",
           body: JSON.stringify({
-            ...sectionForm,
+            title: sectionForm.title,
             subtitle: sectionForm.subtitle || null,
             content: sectionForm.content || null,
             image_url: sectionForm.image_url || null,
+            order: sectionForm.order,
+            is_active: sectionForm.is_active,
           }),
         },
       );
@@ -522,6 +590,68 @@ export default function Dashboard() {
     }
   };
 
+  const createSection = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isDemo) return;
+    setBusy(true);
+    setError("");
+    try {
+      const created = await request<Section>("/api/v1/sections/", {
+        method: "POST",
+        body: JSON.stringify({
+          ...newSectionForm,
+          key_name: newSectionForm.key_name.trim(),
+          subtitle: newSectionForm.subtitle || null,
+          content: newSectionForm.content || null,
+          image_url: newSectionForm.image_url || null,
+        }),
+      });
+      setSections((current) => [...current, created]);
+      setCreateSectionOpen(false);
+      setNotice("Sección creada.");
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "No se pudo crear la sección.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleSection = async (section: Section) => {
+    if (isDemo || sectionToggleId !== null) return;
+    setSectionToggleId(section.id);
+    setError("");
+    try {
+      const updated = await request<Section>(
+        `/api/v1/sections/${section.id}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ is_active: !section.is_active }),
+        },
+      );
+      setSections((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setNotice(updated.is_active ? "Sección publicada." : "Sección inactivada.");
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "No se pudo actualizar el estado de la sección.",
+      );
+    } finally {
+      setSectionToggleId(null);
+    }
+  };
+
+  const retryConnection = () => {
+    setApiStatus("checking");
+    setRetryToken((current) => current + 1);
+  };
+
   useEffect(() => {
     if (!notice) return;
     const timeout = window.setTimeout(() => setNotice(""), 3200);
@@ -530,6 +660,25 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
+      {notice && (
+        <div
+          className="fixed right-5 top-5 z-[70] flex max-w-sm items-center gap-3 rounded-xl border border-emerald-500/20 bg-zinc-900 px-4 py-3 text-sm text-zinc-100 shadow-xl shadow-black/30"
+          role="status"
+        >
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-400">
+            <Check size={15} />
+          </span>
+          <span>{notice}</span>
+          <button
+            aria-label="Cerrar notificación"
+            className="ml-2 text-zinc-500 hover:text-zinc-200"
+            onClick={() => setNotice("")}
+            type="button"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
       <aside
         className={`fixed inset-y-0 left-0 z-20 hidden flex-col border-r border-zinc-800 bg-zinc-950 transition-all duration-200 md:flex ${
           collapsed ? "w-[76px]" : "w-[252px]"
@@ -613,15 +762,19 @@ export default function Dashboard() {
                   ? "bg-emerald-400"
                   : apiStatus === "checking"
                     ? "animate-pulse bg-amber-400"
-                    : "bg-zinc-600"
+                      : "bg-red-500"
               }`}
             />
             {!collapsed && (
               <div className="min-w-0">
-                <p className="text-xs font-medium text-zinc-300">
-                  {apiStatus === "connected"
-                    ? "API Conectada"
-                    : apiStatus === "checking"
+                  <p
+                    className={`text-xs font-medium ${
+                      apiStatus === "offline" ? "text-red-400" : "text-zinc-300"
+                    }`}
+                  >
+                    {apiStatus === "connected"
+                      ? "API Conectada"
+                      : apiStatus === "checking"
                       ? "Conectando API"
                       : "API Desconectada"}
                 </p>
@@ -629,6 +782,20 @@ export default function Dashboard() {
               </div>
             )}
           </div>
+          {apiStatus === "offline" && (
+            <button
+              className={`mb-3 flex w-full items-center gap-2 rounded-lg border border-red-500/20 bg-red-500/5 px-3 py-2 text-xs text-red-300 transition hover:bg-red-500/10 disabled:opacity-50 ${
+                collapsed ? "justify-center px-2" : ""
+              }`}
+              disabled={loading}
+              onClick={retryConnection}
+              title={collapsed ? "Reintentar conexión" : undefined}
+              type="button"
+            >
+              <RefreshCw className={loading ? "animate-spin" : ""} size={14} />
+              {!collapsed && "Reintentar conexión"}
+            </button>
+          )}
           <div className="space-y-1">
             <button
               className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200 ${
@@ -690,6 +857,14 @@ export default function Dashboard() {
             </div>
           </div>
           <div className="flex items-center gap-3">
+            <button
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
+              onClick={() => setLivePreviewOpen(true)}
+              type="button"
+            >
+              <Eye size={14} />
+              <span className="hidden sm:inline">Ver Sitio Live</span>
+            </button>
             <a
               className="hidden items-center gap-1.5 text-xs text-zinc-500 transition hover:text-zinc-200 sm:flex"
               href={`${API_URL}/docs`}
@@ -733,7 +908,6 @@ export default function Dashboard() {
             Landing Sections
           </button>
         </nav>
-
         <div className="mx-auto max-w-[1440px] px-5 py-8 md:px-10 md:py-10">
           {isDemo && (
             <div className="mb-6 flex items-start gap-3 rounded-xl border border-amber-500/20 bg-amber-500/5 px-4 py-3.5 text-sm text-amber-200">
@@ -764,13 +938,6 @@ export default function Dashboard() {
               </button>
             </div>
           )}
-          {notice && (
-            <div className="mb-6 flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3 text-sm text-emerald-300">
-              <Check size={16} />
-              {notice}
-            </div>
-          )}
-
           {activeTab === "posts" ? (
             <section>
               <div className="mb-8 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
@@ -824,18 +991,34 @@ export default function Dashboard() {
                       Gestiona el contenido de tu sitio web.
                     </p>
                   </div>
-                  <div className="relative w-full sm:max-w-[260px]">
-                    <Search
-                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600"
-                      size={15}
-                    />
-                    <input
-                      aria-label="Buscar por título o autor"
-                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 pl-9 pr-3 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
-                      onChange={(event) => setSearch(event.target.value)}
-                      placeholder="Buscar por título o autor..."
-                      value={search}
-                    />
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <label className="relative w-full sm:max-w-[260px]">
+                      <Search
+                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600"
+                        size={15}
+                      />
+                      <input
+                        aria-label="Buscar por título o autor"
+                        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 pl-9 pr-3 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                        onChange={(event) => setSearch(event.target.value)}
+                        placeholder="Buscar por título o autor..."
+                        value={search}
+                      />
+                    </label>
+                    <select
+                      aria-label="Filtrar publicaciones por estado"
+                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-300 focus:border-zinc-600 focus:outline-none"
+                      onChange={(event) =>
+                        setPostStatusFilter(
+                          event.target.value as "all" | "published" | "draft",
+                        )
+                      }
+                      value={postStatusFilter}
+                    >
+                      <option value="all">Todos los estados</option>
+                      <option value="published">Publicados</option>
+                      <option value="draft">Borradores</option>
+                    </select>
                   </div>
                 </div>
                 <div className="overflow-x-auto">
@@ -851,7 +1034,29 @@ export default function Dashboard() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-zinc-800/80">
-                      {filteredPosts.map((post) => (
+                      {loading
+                        ? Array.from({ length: 4 }, (_, index) => (
+                            <tr className="animate-pulse" key={`post-skeleton-${index}`}>
+                              <td className="px-5 py-5">
+                                <div className="h-3 w-44 rounded bg-zinc-800" />
+                                <div className="mt-2 h-2.5 w-56 rounded bg-zinc-800/70" />
+                              </td>
+                              <td className="px-4 py-5">
+                                <div className="h-5 w-36 rounded bg-zinc-800" />
+                              </td>
+                              <td className="px-4 py-5">
+                                <div className="h-3 w-20 rounded bg-zinc-800" />
+                              </td>
+                              <td className="px-4 py-5">
+                                <div className="h-5 w-20 rounded-full bg-zinc-800" />
+                              </td>
+                              <td className="px-4 py-5">
+                                <div className="h-3 w-20 rounded bg-zinc-800" />
+                              </td>
+                              <td className="px-4 py-5" />
+                            </tr>
+                          ))
+                        : filteredPosts.map((post) => (
                         <tr className="group transition hover:bg-zinc-800/20" key={post.id}>
                           <td className="max-w-[260px] px-5 py-4">
                             <p className="truncate text-sm font-medium text-zinc-200">
@@ -876,6 +1081,12 @@ export default function Dashboard() {
                           <td className="px-4 py-4">
                             <div className="flex justify-end gap-1">
                               <IconButton
+                                label="Vista previa"
+                                onClick={() => setPostPreview(post)}
+                              >
+                                <Eye size={15} />
+                              </IconButton>
+                              <IconButton
                                 disabled={isDemo}
                                 label="Editar publicación"
                                 onClick={() => openEditPost(post)}
@@ -886,7 +1097,7 @@ export default function Dashboard() {
                                 destructive
                                 disabled={isDemo}
                                 label="Eliminar publicación"
-                                onClick={() => void removePost(post)}
+                                onClick={() => setDeleteConfirm(post)}
                               >
                                 <Trash2 size={15} />
                               </IconButton>
@@ -894,7 +1105,7 @@ export default function Dashboard() {
                           </td>
                         </tr>
                       ))}
-                      {filteredPosts.length === 0 && (
+                      {!loading && filteredPosts.length === 0 && (
                         <tr>
                           <td className="px-5 py-14 text-center" colSpan={6}>
                             <Search className="mx-auto mb-3 text-zinc-700" size={21} />
@@ -950,9 +1161,20 @@ export default function Dashboard() {
                     Administra el contenido y el orden de tu página principal.
                   </p>
                 </div>
-                <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs text-zinc-400">
-                  <Image size={15} className="text-zinc-500" />
-                  {sections.length} secciones
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs text-zinc-400">
+                    <Image size={15} className="text-zinc-500" />
+                    {sections.length} secciones
+                  </div>
+                  <button
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-100 px-4 py-2.5 text-sm font-medium text-zinc-900 transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+                    disabled={isDemo}
+                    onClick={openNewSection}
+                    type="button"
+                  >
+                    <Plus size={16} />
+                    Nueva Sección
+                  </button>
                 </div>
               </div>
 
@@ -975,10 +1197,25 @@ export default function Dashboard() {
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                {sections
-                  .slice()
-                  .sort((first, second) => first.order - second.order)
-                  .map((section) => (
+                {loading
+                  ? Array.from({ length: 4 }, (_, index) => (
+                      <article
+                        className="animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/60 p-5"
+                        key={`section-skeleton-${index}`}
+                      >
+                        <div className="flex justify-between">
+                          <div className="h-6 w-16 rounded bg-zinc-800" />
+                          <div className="h-6 w-20 rounded-full bg-zinc-800" />
+                        </div>
+                        <div className="mt-6 h-4 w-48 rounded bg-zinc-800" />
+                        <div className="mt-2 h-3 w-32 rounded bg-zinc-800/70" />
+                        <div className="mt-6 flex justify-between border-t border-zinc-800 pt-4">
+                          <div className="h-3 w-14 rounded bg-zinc-800" />
+                          <div className="h-7 w-28 rounded bg-zinc-800" />
+                        </div>
+                      </article>
+                    ))
+                  : sortedSections.map((section) => (
                     <article
                       className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 transition hover:border-zinc-700"
                       key={section.id}
@@ -987,7 +1224,11 @@ export default function Dashboard() {
                         <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-400">
                           {section.key_name}
                         </span>
-                        <StatusBadge active={section.is_active} />
+                        <StatusBadge
+                          active={section.is_active}
+                          activeLabel="Activo"
+                          inactiveLabel="Inactivo"
+                        />
                       </div>
                       <h2 className="mt-5 text-base font-medium text-zinc-100">
                         {section.title}
@@ -996,9 +1237,36 @@ export default function Dashboard() {
                         {section.subtitle || "Sin subtítulo"}
                       </p>
                       <div className="mt-5 flex items-center justify-between border-t border-zinc-800 pt-4">
-                        <span className="text-xs text-zinc-600">
-                          Orden <span className="ml-1 text-zinc-400">{section.order}</span>
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-zinc-600">
+                            Orden <span className="ml-1 text-zinc-400">{section.order}</span>
+                          </span>
+                          <button
+                            aria-checked={section.is_active}
+                            aria-label={`Cambiar estado de ${section.key_name}`}
+                            className={`relative h-6 w-11 rounded-full transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                              section.is_active ? "bg-emerald-600" : "bg-zinc-700"
+                            }`}
+                            disabled={isDemo || sectionToggleId !== null}
+                            onClick={() => void toggleSection(section)}
+                            role="switch"
+                            type="button"
+                          >
+                            <span
+                              className={`absolute top-1 h-4 w-4 rounded-full bg-white transition-transform ${
+                                section.is_active ? "translate-x-6" : "translate-x-1"
+                              }`}
+                            />
+                            {sectionToggleId === section.id && (
+                              <span className="absolute inset-0 flex items-center justify-center">
+                                <LoaderCircle
+                                  className="animate-spin text-white"
+                                  size={12}
+                                />
+                              </span>
+                            )}
+                          </button>
+                        </div>
                         <button
                           className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
                           disabled={isDemo}
@@ -1012,7 +1280,7 @@ export default function Dashboard() {
                     </article>
                   ))}
               </div>
-              {sections.length === 0 && (
+              {!loading && sections.length === 0 && (
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 py-16 text-center">
                   <Image className="mx-auto mb-3 text-zinc-700" size={24} />
                   <p className="text-sm text-zinc-400">No hay secciones para mostrar</p>
@@ -1133,6 +1401,219 @@ export default function Dashboard() {
         </Modal>
       )}
 
+      {postPreview && (
+        <Modal
+          description="Vista previa del contenido de la publicación."
+          onClose={() => setPostPreview(null)}
+          title="Vista previa"
+        >
+          <article className="max-h-[70vh] overflow-y-auto px-6 py-7">
+            <div className="mb-5 flex flex-wrap items-center gap-3">
+              <StatusBadge active={postPreview.is_published} />
+              <span className="text-xs text-zinc-500">
+                {postPreview.author} · {formatDate(postPreview.created_at)}
+              </span>
+            </div>
+            <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+              {postPreview.title}
+            </h1>
+            {postPreview.summary && (
+              <p className="mt-3 text-base leading-7 text-zinc-400">
+                {postPreview.summary}
+              </p>
+            )}
+            <div className="my-6 border-t border-zinc-800" />
+            <p className="whitespace-pre-wrap text-sm leading-7 text-zinc-300">
+              {postPreview.content}
+            </p>
+          </article>
+        </Modal>
+      )}
+
+      {deleteConfirm && (
+        <Modal
+          description="Esta acción no se puede deshacer."
+          onClose={() => setDeleteConfirm(null)}
+          title="Eliminar publicación"
+        >
+          <div className="px-6 py-5">
+            <p className="text-sm leading-6 text-zinc-300">
+              ¿Seguro que deseas eliminar{" "}
+              <span className="font-medium text-zinc-100">
+                “{deleteConfirm.title}”
+              </span>
+              ?
+            </p>
+            {error && (
+              <p className="mt-3 text-sm text-red-400" role="alert">
+                {error}
+              </p>
+            )}
+            <div className="mt-6 flex justify-end gap-2 border-t border-zinc-800 pt-5">
+              <button
+                className="rounded-lg px-4 py-2 text-sm text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                disabled={busy}
+                onClick={() => setDeleteConfirm(null)}
+                type="button"
+              >
+                Cancelar
+              </button>
+              <button
+                className="inline-flex items-center gap-2 rounded-lg border border-red-500/20 bg-red-500/10 px-4 py-2 text-sm font-medium text-red-300 transition hover:bg-red-500/20 disabled:opacity-60"
+                disabled={busy}
+                onClick={() => void removePost(deleteConfirm)}
+                type="button"
+              >
+                {busy && <LoaderCircle className="animate-spin" size={15} />}
+                <Trash2 size={15} />
+                Eliminar
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {createSectionOpen && (
+        <Modal
+          description="Define la clave y el contenido de la nueva sección."
+          onClose={closeCreateSectionModal}
+          title="Nueva sección"
+        >
+          <form
+            className="space-y-5 px-6 py-5"
+            onSubmit={(event) => void createSection(event)}
+          >
+            <div className="grid gap-5 sm:grid-cols-2">
+              <Field label="Clave (key_name)">
+                <input
+                  className={inputClass}
+                  maxLength={100}
+                  onChange={(event) =>
+                    setNewSectionForm((current) => ({
+                      ...current,
+                      key_name: event.target.value
+                        .toLowerCase()
+                        .replace(/[^a-z0-9_-]+/g, "-"),
+                    }))
+                  }
+                  placeholder="hero, about, services"
+                  required
+                  value={newSectionForm.key_name}
+                />
+              </Field>
+              <Field label="Orden">
+                <input
+                  className={inputClass}
+                  min={0}
+                  onChange={(event) =>
+                    setNewSectionForm((current) => ({
+                      ...current,
+                      order: Number(event.target.value),
+                    }))
+                  }
+                  type="number"
+                  value={newSectionForm.order}
+                />
+              </Field>
+              <Field className="sm:col-span-2" label="Título">
+                <input
+                  className={inputClass}
+                  maxLength={255}
+                  onChange={(event) =>
+                    setNewSectionForm((current) => ({
+                      ...current,
+                      title: event.target.value,
+                    }))
+                  }
+                  required
+                  value={newSectionForm.title}
+                />
+              </Field>
+              <Field className="sm:col-span-2" label="Subtítulo">
+                <input
+                  className={inputClass}
+                  maxLength={255}
+                  onChange={(event) =>
+                    setNewSectionForm((current) => ({
+                      ...current,
+                      subtitle: event.target.value,
+                    }))
+                  }
+                  value={newSectionForm.subtitle}
+                />
+              </Field>
+              <Field className="sm:col-span-2" label="URL de imagen">
+                <input
+                  className={inputClass}
+                  maxLength={500}
+                  onChange={(event) =>
+                    setNewSectionForm((current) => ({
+                      ...current,
+                      image_url: event.target.value,
+                    }))
+                  }
+                  placeholder="https://..."
+                  type="url"
+                  value={newSectionForm.image_url}
+                />
+              </Field>
+              <Field className="sm:col-span-2" label="Contenido">
+                <textarea
+                  className={`${inputClass} min-h-28 resize-y`}
+                  onChange={(event) =>
+                    setNewSectionForm((current) => ({
+                      ...current,
+                      content: event.target.value,
+                    }))
+                  }
+                  rows={4}
+                  value={newSectionForm.content}
+                />
+              </Field>
+            </div>
+            <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/50 px-4 py-3">
+              <span>
+                <span className="block text-sm font-medium text-zinc-200">
+                  Sección activa
+                </span>
+                <span className="mt-0.5 block text-xs text-zinc-500">
+                  Mostrarla en la Landing Page al crearla.
+                </span>
+              </span>
+              <input
+                checked={newSectionForm.is_active}
+                className="peer sr-only"
+                onChange={(event) =>
+                  setNewSectionForm((current) => ({
+                    ...current,
+                    is_active: event.target.checked,
+                  }))
+                }
+                type="checkbox"
+              />
+              <span className="relative h-6 w-11 rounded-full bg-zinc-700 transition peer-checked:bg-emerald-600 after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-5" />
+            </label>
+            <div className="flex justify-end gap-2 border-t border-zinc-800 pt-5">
+              <button
+                className="rounded-lg px-4 py-2 text-sm text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                onClick={closeCreateSectionModal}
+                type="button"
+              >
+                Cancelar
+              </button>
+              <button
+                className="inline-flex items-center gap-2 rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-900 transition hover:bg-zinc-200 disabled:opacity-60"
+                disabled={busy}
+                type="submit"
+              >
+                {busy && <LoaderCircle className="animate-spin" size={15} />}
+                Crear sección
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
       {sectionModal && (
         <Modal
           description={`Edita el contenido de la sección “${sectionModal.key_name}”.`}
@@ -1241,6 +1722,64 @@ export default function Dashboard() {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {livePreviewOpen && (
+        <Modal
+          description="Previsualización de las secciones activas en el orden de publicación."
+          onClose={() => setLivePreviewOpen(false)}
+          title="Vista previa del sitio"
+        >
+          <div className="max-h-[75vh] space-y-4 overflow-y-auto bg-zinc-950 p-5 sm:p-7">
+            <div className="mb-6 flex items-center justify-between border-b border-zinc-800 pb-4">
+              <span className="font-semibold tracking-tight text-zinc-100">
+                Nichan<span className="text-zinc-500">.</span>
+              </span>
+              <span className="text-xs text-zinc-500">Vista de Landing Page</span>
+            </div>
+            {sortedSections
+              .filter((section) => section.is_active)
+              .map((section, index) => (
+                <section
+                  className={`overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60 ${
+                    index === 0 ? "p-7 sm:p-10" : "p-6"
+                  }`}
+                  key={section.id}
+                >
+                  {section.image_url && (
+                    <img
+                      alt=""
+                      className="mb-5 max-h-56 w-full rounded-lg object-cover"
+                      src={section.image_url}
+                    />
+                  )}
+                  <p className="mb-2 font-mono text-[10px] uppercase tracking-[0.16em] text-zinc-600">
+                    {section.key_name}
+                  </p>
+                  <h3
+                    className={`font-semibold tracking-tight text-zinc-100 ${
+                      index === 0 ? "text-2xl sm:text-3xl" : "text-lg"
+                    }`}
+                  >
+                    {section.title}
+                  </h3>
+                  {section.subtitle && (
+                    <p className="mt-2 text-sm text-zinc-400">{section.subtitle}</p>
+                  )}
+                  {section.content && (
+                    <p className="mt-4 whitespace-pre-wrap text-sm leading-6 text-zinc-400">
+                      {section.content}
+                    </p>
+                  )}
+                </section>
+              ))}
+            {sortedSections.every((section) => !section.is_active) && (
+              <div className="rounded-xl border border-dashed border-zinc-800 px-5 py-12 text-center text-sm text-zinc-500">
+                No hay secciones activas para mostrar.
+              </div>
+            )}
+          </div>
         </Modal>
       )}
     </div>
