@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1.endpoints import api_router, blog
+from app.api.v1.endpoints import blog, landing
 from app.core.config import settings
 from app.db.session import engine
 from app.models import Base
@@ -16,7 +16,25 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="NichanCMS API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(
+    title="NichanCMS API",
+    description=(
+        "NichanCMS API - Sistema de gestión de contenidos para Blog y Landing "
+        "Page Profesional"
+    ),
+    version="1.0.0",
+    openapi_tags=[
+        {
+            "name": "Blog",
+            "description": "Operaciones CRUD para las publicaciones del Blog.",
+        },
+        {
+            "name": "Landing",
+            "description": "Operaciones CRUD para las secciones de la Landing Page.",
+        },
+    ],
+    lifespan=lifespan,
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -31,8 +49,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(api_router, prefix=settings.API_V1_STR)
 app.include_router(blog.router, prefix=settings.API_V1_STR)
+app.include_router(landing.router, prefix=settings.API_V1_STR)
 
 
 @app.get("/health")
